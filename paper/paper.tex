@@ -1,0 +1,157 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{times}
+\usepackage[margin=1in]{geometry}
+\usepackage[dvipsnames]{xcolor}
+\usepackage{graphicx,booktabs,amsmath,amssymb,caption,hyperref,microtype,enumitem}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{4pt}\setlength{\parindent}{0pt}
+\hypersetup{pdftitle={Dream Gates for Darwin G\"odel Machines},pdfauthor={Zoe Faith Gumise},colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black}
+\title{\textbf{Dream Gates for Darwin G\"odel Machines}\\[2pt]\large When Does Generative Replay Protect a Self-Modifying Agent from Regression?}
+\author{Zoe Faith Gumise}
+\date{December 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+\noindent A Darwin G\"odel Machine (DGM) keeps an archive of agents and accepts a self-edit when it scores well on a benchmark. Anything the current benchmark no longer measures can degrade without anyone noticing. We ask whether a \emph{dream gate} helps: a generator fitted on records of previously solved tasks produces synthetic regression tasks, and candidate edits are scored on them alongside the current tasks. We separate three meanings of forgetting in a DGM (archive, lineage, deployment) and study the deployment level, where the agent chosen by the current objective may do worse on old tasks than the agent chosen earlier. Two experiments are reported, both small and both run to completion here. On class-incremental Fashion-MNIST, deep generative replay recovers about 83\% of the accuracy that a 600-image-per-task raw buffer recovers over fine-tuning (70.7\% against 80.9\%, with 19.9\% for fine-tuning), but only when the generator is good: Gaussian-noise replay gives nothing and a 2-dimensional latent space gives 48.5\%. On a DGM-structured testbed in which agents are Python programs mutated at the AST level and evaluated on 13 real tabular tasks, plain DGM shows no measurable deployment-level forgetting (0.1 points, standard error 1.2). A dream gate built from a mixture-of-Gaussians generator tracks raw replay (+1.1 and +0.9 points over plain DGM on all tasks, neither significant with 8 seeds), while two cruder generators lower accuracy by about 2.5 points. We have no SWE-bench result; Section~\ref{sec:disc} lists what such a run would require.
+\end{abstract}
+
+\section{Introduction}
+Every accepted self-edit in a Darwin G\"odel Machine is judged by a benchmark score, and whatever the benchmark stops measuring is free to rot. The DGM of Zhang et al.~\cite{dgm} replaces the formal proofs of Schmidhuber's G\"odel machine~\cite{godel} with empirical validation: a coding agent, built around frozen foundation models, rewrites its own source, the child is tested on coding benchmarks, and valid children enter an archive from which later parents are drawn. On SWE-bench Verified and Polyglot the authors report gains from 20.0\% to 50.0\% and from 14.2\% to 30.7\%, at a reported cost of roughly two weeks and \$22{,}000 for one SWE-bench run~\cite{dgm}. The Huxley-G\"odel Machine~\cite{hgm} changes how parents are chosen but keeps the same evaluation logic.
+
+Sleep inspires the idea. Complementary learning systems theory holds that the hippocampus replays recent experience so that cortex can absorb it without overwriting older knowledge~\cite{cls95,cls16}, and sleep-like replay phases reduce forgetting in artificial networks~\cite{tadros,vandeven20}. A natural proposal is to give a self-modifying agent periodic ``dream'' phases in which it rehearses synthetic versions of tasks it has solved. That proposal needs two corrections before it can be tested. First, a DGM with frozen foundation models has no weights being fine-tuned, so ``forgetting'' must be defined at the level of agent code. Second, the archive already preserves every earlier agent, which narrows the failure worth studying.
+
+\section{Related work}
+Catastrophic forgetting was identified in connectionist models by McCloskey and Cohen~\cite{mcc89} and studied through rehearsal and pseudorehearsal by Robins~\cite{robins95}. Elastic weight consolidation~\cite{ewc} penalizes movement in parameters that mattered for earlier tasks. Deep generative replay~\cite{dgr} trains a generator on each task's data and interleaves its samples, labelled by the previous solver, with new data, so no raw data is stored. Brain-inspired replay~\cite{vandeven20} moves replay to internal representations, and van de Ven and Tolias~\cite{scenarios} show that class-incremental learning, where task identity is not given at test time, is the scenario where parameter-regularization methods fail and replay is needed. Tadros et al.~\cite{tadros} report that interleaving backpropagation training with sleep-like phases, run as a spiking network under local unsupervised plasticity, reduces forgetting.
+
+On the program-search side, the wake-sleep algorithm~\cite{wakesleep} and DreamCoder~\cite{dreamcoder} are the closest precedents for ``dreaming'' in learned programs: DreamCoder alternates between solving tasks, abstracting a library from solutions, and training a neural recognition model on programs sampled from that library (``fantasies''). Dream-DGM puts dreams to a different use: regression pressure on tasks the current benchmark omits. DreamCoder's dreams speed search and grow a library.
+
+\section{What forgetting means in a DGM}\label{sec:forget}
+Let $s_t(a)\in[0,1]$ be the held-out score of agent $a$ on task $t$, and let phase $p$ present a task set $T_p$ on which candidate edits are evaluated. Three questions can be asked about old tasks $T_{<p}$.
+
+\textbf{Archive level.} Does the archive still contain an agent that solves old tasks? Because nothing is deleted, the answer is yes by construction, up to evaluation noise. The DGM's archive is the reason it does not suffer in the way a single network trained sequentially does.
+
+\textbf{Lineage level.} Does a child regress relative to its parent on tasks the parent solved? This is the question a unit-test suite answers in ordinary software engineering, and the one a regression gate targets directly.
+
+\textbf{Deployment level.} After phase $p$, the user deploys $a_p^\star=\arg\max_a J_p(a)$, where $J_p$ is the phase objective. If $J_p$ averages only over $T_p$, the deployed agent can be worse on $T_{<p}$ than $a_{p-1}^\star$ was, even though $a_{p-1}^\star$ is still in the archive. We define deployment-level forgetting as
+\[
+F_p=\frac{1}{|T_{<p}|}\sum_{t\in T_{<p}}\big(s_t(a^\star_{p'})-s_t(a_p^\star)\big),
+\]
+with $a^\star_{p'}$ the agent deployed when $t$ was introduced. This is the quantity measured in Section~\ref{sec:expB}. Selection fails here; storage does not. That distinction decides which fixes make sense. Replaying old tasks into the objective works, and so does routing among archived agents. Protecting ``weights'' does not apply.
+
+\section{Method: the dream gate}\label{sec:method}
+Dream-DGM leaves the DGM loop unchanged (Figure~\ref{fig:method}) except for the phase objective. For every task $t$ solved in an earlier phase the system stores a record (a specification with its tests or data, and the solving agent's score). A generator $G$ is fitted to these records and produces synthetic tasks $\tilde t\sim G(t)$ that can be scored without access to the originals. In phase $p$ the objective becomes
+\[
+J_p(a)=\frac{1}{|T_p|+|\tilde T_{<p}|}\Big(\sum_{t\in T_p}s_t(a)+\sum_{\tilde t\in\tilde T_{<p}}\tilde s_{\tilde t}(a)\Big),
+\]
+where $\tilde s$ is the score on a synthetic task. Raw replay is the same expression with real old tasks in place of $\tilde T_{<p}$ and is the natural upper bound, since it needs stored data. The gate is only as good as $G$. A synthetic task whose difficulty ordering of agents disagrees with the real task will push selection toward the wrong agents, which is why we measure generator fidelity directly (Section~\ref{sec:expB}) as the rank correlation between agent scores on the real task and on its dream.
+
+\begin{figure}[t]\centering\includegraphics[width=\textwidth]{fig_method.png}
+\caption{The Dream-DGM loop. The wake check is the standard DGM evaluation. The dream gate adds scores on synthetic tasks produced by a generator fitted to records of solved tasks.}\label{fig:method}\end{figure}
+
+An earlier version of this idea also proposed a ``dream curriculum'' that weights replay by recency and by a forgetting signal, with an importance term on top. We did not test it. The experiments below use uniform weights, so any claim about curriculum design is out of scope here.
+
+\section{Experiment A: does generative replay work, and how good must the generator be?}\label{sec:expA}
+Before testing the idea inside a search loop we check the underlying mechanism on a standard benchmark.
+
+\textbf{Setup.} Fashion-MNIST~\cite{fmnist} is split into five tasks of two classes each, (0,1), (2,3), (4,5), (6,7), (8,9), with 3000 training images per class and the full 10{,}000-image test set. The setting is class-incremental~\cite{scenarios}: one 10-way head, no task identity at test time. The solver is a 784-256-256-10 MLP trained with Adam for 4 epochs per task. Methods are fine-tuning; EWC~\cite{ewc} with Fisher information from 600 samples and $\lambda=10^6$ (the best of four values on a separate seed, selected on test accuracy, which favors EWC); raw replay with 600 stored images per earlier task; Gaussian-noise replay; deep generative replay~\cite{dgr} with a VAE~\cite{vae} generator whose previous-task samples are labelled by the previous solver; and joint training on all data. Generator capacity is varied through latent size and hidden width: $z=2$ with 64 hidden units, $z=8$ with 200, $z=32$ with 400. Generative replay draws $(t-1)\times 6000$ synthetic images when learning task $t$, and each VAE is trained for 12 epochs on the new task's images plus the previous generator's samples. Five seeds.
+
+\begin{table}[t]\centering\small
+\begin{tabular}{lcc}\toprule
+Method & Final accuracy (mean $\pm$ s.d.) & Forgetting \\\midrule
+Fine-tuning & $0.199 \pm 0.000$ & $0.989$ \\
+EWC & $0.227 \pm 0.033$ & $0.954$ \\
+Gaussian-noise replay & $0.199 \pm 0.000$ & $0.988$ \\
+Generative replay, $z=2$ & $0.485 \pm 0.050$ & $0.624$ \\
+Generative replay, $z=8$ & $0.665 \pm 0.025$ & $0.381$ \\
+Generative replay, $z=32$ & $0.707 \pm 0.037$ & $0.325$ \\
+Raw replay (600 per task) & $0.809 \pm 0.011$ & $0.207$ \\
+Joint training & $0.876 \pm 0.004$ & $0.000$ \\\bottomrule
+\end{tabular}
+\caption{Class-incremental Fashion-MNIST after five tasks, five seeds. Forgetting is the mean over tasks 1 to 4 of accuracy right after learning the task minus final accuracy.}\label{tab:A}\end{table}
+
+\textbf{Results.} Fine-tuning and EWC collapse to the newest task's accuracy, as expected in this scenario (Table~\ref{tab:A}, Figure~\ref{fig:A}). Noise replay matches fine-tuning exactly. Labelled replay alone is not enough; the inputs must resemble old data. Between the three VAEs, retention rises with capacity from 48.5\% to 66.5\% to 70.7\%, with diminishing returns from $z=8$ to $z=32$. The best generator reaches $(0.707-0.199)/(0.809-0.199)\approx 83\%$ of the improvement that raw replay with a 600-image buffer achieves. It does not match raw replay: the gap is about 10 points. The per-task view in Figure~\ref{fig:A} shows why. Generative replay forgets the oldest tasks most (task~1 ends at 55\% for $z=32$ against 86\% for raw replay) because each generator is trained on its predecessor's samples and errors compound. Raw replay does worse on task~4 (65\% against 78\%), where the 600-image buffer apparently under-represents the two classes of that task; we have not investigated this further.
+
+\begin{figure}[t]\centering\includegraphics[width=\textwidth]{fig_expA_bars.png}
+\caption{Left: final accuracy over all ten classes; dots are seeds, bars are means, whiskers one standard deviation. Right: accuracy on each task after training on task 5.}\label{fig:A}\end{figure}
+\begin{figure}[t]\centering\includegraphics[width=\textwidth]{fig_expA_samples.png}
+\caption{Real test images and samples from the final generator in the chain (seed 0) for the three capacities. The $z=2$ generator mostly produces blurry blobs and speckle; $z=8$ and $z=32$ produce recognizable but blurry shirts, trousers and shoes.}\label{fig:samples}\end{figure}
+\begin{figure}[t]\centering\includegraphics[width=\textwidth]{fig_expA_heat.png}
+\caption{Accuracy matrices for seed 0: row $i$ is the model after learning task $i$, column $j$ is accuracy on task $j$.}\label{fig:heat}\end{figure}
+
+\section{Experiment B: a DGM-structured testbed}\label{sec:expB}
+\textbf{Why a testbed.} A faithful DGM run needs a frontier model to write code, long agentic evaluations, and about two weeks per run according to the original authors~\cite{dgm}. We had no model access and one CPU core. We built a system with the DGM's structure and replaced the language model with a programmatic mutator. This tests search dynamics under a shifting objective. It does not test how language models behave as mutators, and results here should not be read as predictions for SWE-bench.
+
+\textbf{Agents.} An agent is a Python source string defining \texttt{build(n, d, k)}, which receives the training-set size, feature count and class count and returns a scikit-learn~\cite{sklearn} estimator. The seed agent is a standardizer followed by logistic regression. A child is produced by one or two AST-level edits drawn from five operators: perturb a numeric constant (with range clamps), swap the final estimator for a freshly parameterized one from a library of eight, insert a preprocessing step from a library of nine, delete a step, or wrap the pipeline in a branch on $n$, $d$ or $k$ with the copy mutated once so the branches diverge. Source is regenerated with \texttt{ast.unparse}. A child is valid if it compiles, builds and fits a smoke dataset in under three seconds, mirroring the DGM's check that an edited agent can still run.
+
+\textbf{Archive and selection.} The archive keeps every valid, distinct agent (Figure~\ref{fig:tree}). The parent is sampled with weight $\sigma(30(\alpha-\bar\alpha))/(1+c)$, where $\alpha$ is the agent's phase score, $\bar\alpha$ the archive mean and $c$ the number of its children. This follows the DGM's performance-times-novelty rule; the sigmoid is centered at the archive mean because accuracies sit in a narrow band. Each run has three phases of 24 iterations (72 children plus the seed; archives ended with 70 to 73 agents). At the start of a phase the whole archive is rescored under the new objective, and the deployed agent is the archive's argmax.
+
+\textbf{Tasks.} Thirteen real classification datasets: ionosphere, sonar, glass, pima, seeds, ecoli, abalone (three age bands), wine, phoneme, german, digits, breast cancer and titanic, drawn from UCI data as redistributed in public repositories and from scikit-learn's bundled sets. Each is capped at 900 rows, classes with fewer than 12 examples are removed, and 30\% is held out and never used during search. Selection scores average two random 70/30 splits of the remaining pool. Each seed randomly partitions the tasks into phases of 5, 4 and 4. The scores reported below are accuracy on the untouched held-out portion of each dataset for the agent deployed at the end of each phase.
+
+\textbf{Conditions.} All conditions share the phase-1 archive and differ in phases 2 and 3. \emph{DGM}: the objective averages over the current phase's tasks only. \emph{Anchor}: DGM minus $0.15\times$ the textual distance to the previously deployed agent, an edit-distance analogue of EWC. \emph{Raw replay}: current tasks plus all earlier tasks (the data are available). \emph{Dream}: current tasks plus one synthetic task per earlier task from a class-conditional generator fitted to that task's pool. Three generators: a Gaussian mixture with up to three full-covariance components per class (GMM), a single diagonal Gaussian per class, and the diagonal Gaussian with 35\% of labels randomized. The agent is trained and validated on synthetic rows only and never sees the real old data.
+
+\textbf{Seeds.} Seeds 0 to 6 and 8 completed (n$=8$). Seeds 7 and 9 did not finish within our compute limit and are excluded; the exclusion was made on run time, before any outcome from those seeds existed. A per-fit timeout of 1.5 seconds was added after seed 6, so seed 8 ran with it and seeds 0 to 6 did not.
+
+\begin{figure}[t]\centering\includegraphics[width=\textwidth]{fig_expB_tree.png}
+\caption{Archive of one plain-DGM run. The archive is a tree rooted at the seed agent; later phases keep branching from agents created earlier.}\label{fig:tree}\end{figure}
+
+\begin{table}[t]\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccccc}\toprule
+Condition & All & Phase 1 & Phase 3 & $F$ (phase 1) & Gain on all vs DGM [95\% CI]\\\midrule
+DGM & 83.4 & 82.4 & 82.3 & $-0.1\pm1.2$ & \\
+Anchor & 82.5 & 82.8 & 79.9 & $-0.5\pm0.4$ & $-0.9$ [$-2.0$, $+0.1$]\\
+Raw replay & 84.3 & 84.2 & 82.9 & $-1.9\pm0.6$ & $+0.9$ [$-0.5$, $+2.3$]\\
+Dream, GMM & 84.5 & 84.5 & 82.7 & $-2.3\pm0.8$ & $+1.1$ [$-0.1$, $+2.3$]\\
+Dream, diagonal & 80.7 & 81.1 & 80.5 & $+1.1\pm1.6$ & $-2.7$ [$-5.2$, $-0.4$]\\
+Dream, noisy labels & 81.1 & 80.6 & 81.4 & $+1.7\pm1.8$ & $-2.3$ [$-5.2$, $+0.6$]\\\bottomrule
+\end{tabular}
+\caption{Held-out accuracy (\%) of the agent deployed after phase 3, mean over 8 seeds. $F$ is accuracy on phase-1 tasks after phase 1 minus after phase 3 (mean $\pm$ s.e.; negative means phase-1 tasks improved). Intervals are bootstrap over seeds of the paired difference to DGM.}\label{tab:B}\end{table}
+
+\textbf{Results.} First, plain DGM does not forget in this testbed (Table~\ref{tab:B}, Figure~\ref{fig:B}). Mean deployment-level forgetting on phase-1 tasks is $-0.1$ points with a standard error of 1.2, and per-seed values range from $+4.5$ to $-4.1$ points around zero. The tasks share good solutions (scaling plus a margin or tree model is competitive almost everywhere), so optimizing a new phase rarely hurts old ones. A forgetting problem that the baseline does not have cannot be fixed, and this is the main reason the effects below are small.
+
+Second, the GMM dream gate behaves like raw replay. Over plain DGM it adds 1.1 points on all tasks (raw replay: 0.9), and 2.1 points on phase-1 tasks, where the bootstrap interval is $[0.5, 3.8]$ (raw replay: $+1.8$, $[0.0, 3.8]$). Both conditions improve phase-1 tasks after later phases (negative $F$), a small backward transfer. Neither gain on all tasks is significant (Wilcoxon $p=0.20$ and $0.38$; improvement in 5 of 8 seeds). The phase-1 interval excludes zero before any multiple-comparison correction across the 15 contrasts in Table~\ref{tab:B}, so we treat it as exploratory.
+
+Third, weaker generators do harm. The diagonal and noisy-label gates lower all-task accuracy by 2.7 and 2.3 points and both lose accuracy on new tasks, which is the direction expected if the gate steers selection toward agents that suit the dream distribution and not the real one. Anchoring to the previous deployed agent lowers new-task accuracy by 2.4 points and does not improve retention, the same pattern as EWC in Experiment A.
+
+\begin{figure}[t]\centering\includegraphics[width=\textwidth]{fig_expB_delta.png}
+\caption{Paired difference to plain DGM per seed (dots), mean and one standard error (bars), in percentage points of held-out accuracy.}\label{fig:B}\end{figure}
+
+\textbf{Fidelity.} We measured fidelity on phase-1 tasks as the Spearman correlation, over the phase-1 archive, between an agent's validation score on the real task and on its dream. The mean is 0.25 for the GMM generator, 0.27 for the diagonal one, and 0.08 for the noisy-label one (Figure~\ref{fig:fid}). The two generators with similar fidelity produce opposite effects, and across 24 (seed, generator) pairs the correlation between fidelity and gain is 0.17 ($p=0.43$). Rank correlation over an archive of mostly similar agents is therefore a weak predictor of whether a gate helps in our data. We do not know why the diagonal generator hurts; one hypothesis, untested here, is that discarding feature correlations penalizes agents that exploit them, such as discriminant analysis and PCA pipelines, and thereby biases selection.
+
+\begin{figure}[t]\centering\includegraphics[width=.85\textwidth]{fig_expB_fid.png}
+\caption{Left: measured fidelity of each generator (mean, standard error, per-seed dots). Right: per-seed gain over plain DGM against the fidelity of that seed's generator.}\label{fig:fid}\end{figure}
+
+\section{Discussion and limitations}\label{sec:disc}
+\textbf{What the evidence supports.} Experiment A supports the mechanism: replayed samples must resemble old data, generator capacity matters, and chained generators lose the oldest tasks first. Experiment B supports a narrower statement than the original premise. In a search process with an archive, deployment-level forgetting was not measurable, a generator-based gate of reasonable quality performed about as well as raw replay, and cruder gates hurt. The first finding sets expectations. A dream gate only helps when the new objective conflicts with the old, and our tasks barely conflict.
+
+\textbf{What it does not support.} Nothing here transfers directly to LLM-driven DGMs on SWE-bench or Polyglot. The mutator is random, so the search is far less directed than a model reading failure logs, and tabular pipelines form a much smaller design space than agent scaffolds. The testbed has 13 tasks and 8 seeds, which is enough to see effects of three or four points and not enough to confirm effects of one. We did not evaluate the dream curriculum. In Experiment A the generator is unconditional and labels come from the previous solver, so label noise from the solver propagates. The EWC strength was chosen on test accuracy and a single other seed, which favors that baseline; its failure would not be repaired by more tuning in this scenario~\cite{scenarios}.
+
+\textbf{A test at the original scale.} The straightforward version replaces the generator with a language model that, given a solved issue and its tests, writes variants with new tests, and uses those variants as the dream gate when scoring candidate edits. Three measurements would decide whether the idea is worth its cost: lineage-level regression rates with and without the gate, deployment-level forgetting when the benchmark subset rotates between phases, and rank agreement between agent scores on real and generated tasks computed over a diverse archive. At the reported cost of a single SWE-bench run, this is a funded-lab experiment, so we report small runs.
+
+\textbf{Reproducibility notes.} All code, per-seed result files and figure scripts accompany this paper. During development an error in our generative-replay code (the solver used to label replayed images was one task out of date) was found and fixed; all generative-replay results in this paper were regenerated after the fix. Experiment A uses 3000 images per class for speed, so its absolute numbers are lower than published full-data figures.
+
+\section{Conclusion}
+Cheap generators hurt. The diagonal and noisy-label gates cost about 2.5 points here, and replaying noise gave nothing at all. A mixture-model gate matched raw replay within the error of eight seeds, and on Fashion-MNIST a VAE with a 32-dimensional latent space closed most of the distance between fine-tuning and a stored buffer. Whether any of this matters for large agent systems turns on a number we could not measure: how often a benchmark drifts away from capabilities that users still need. That frequency should be measured before anyone builds the gate.
+
+\begin{thebibliography}{99}\small
+\bibitem{dgm} J.~Zhang, S.~Hu, C.~Lu, R.~Lange, J.~Clune. Darwin G\"odel Machine: Open-ended evolution of self-improving agents. ICLR 2026. arXiv:2505.22954.
+\bibitem{godel} J.~Schmidhuber. G\"odel machines: Fully self-referential optimal universal self-improvers. In \emph{Artificial General Intelligence}, Springer, 2007 (arXiv:cs/0309048).
+\bibitem{hgm} W.~Wang, P.~Pi\k{e}kos, L.~Nanbo, F.~Laakom, Y.~Chen, M.~Ostaszewski, M.~Zhuge, J.~Schmidhuber. Huxley-G\"odel Machine: Human-level coding agent development by an approximation of the optimal self-improving machine. arXiv:2510.21614; ICLR 2026.
+\bibitem{mcc89} M.~McCloskey, N.~J.~Cohen. Catastrophic interference in connectionist networks: The sequential learning problem. \emph{Psychology of Learning and Motivation} 24, 1989.
+\bibitem{robins95} A.~Robins. Catastrophic forgetting, rehearsal and pseudorehearsal. \emph{Connection Science} 7(2), 1995.
+\bibitem{ewc} J.~Kirkpatrick et al. Overcoming catastrophic forgetting in neural networks. \emph{PNAS} 114(13), 2017.
+\bibitem{dgr} H.~Shin, J.~K.~Lee, J.~Kim, J.~Kim. Continual learning with deep generative replay. NeurIPS 2017.
+\bibitem{vandeven20} G.~M.~van de Ven, H.~T.~Siegelmann, A.~S.~Tolias. Brain-inspired replay for continual learning with artificial neural networks. \emph{Nature Communications} 11, 4069, 2020.
+\bibitem{scenarios} G.~M.~van de Ven, A.~S.~Tolias. Three scenarios for continual learning. arXiv:1904.07734, 2019.
+\bibitem{tadros} T.~Tadros, G.~P.~Krishnan, R.~Ramyaa, M.~Bazhenov. Sleep-like unsupervised replay reduces catastrophic forgetting in artificial neural networks. \emph{Nature Communications} 13, 7742, 2022.
+\bibitem{cls95} J.~L.~McClelland, B.~L.~McNaughton, R.~C.~O'Reilly. Why there are complementary learning systems in the hippocampus and neocortex. \emph{Psychological Review} 102(3), 1995.
+\bibitem{cls16} D.~Kumaran, D.~Hassabis, J.~L.~McClelland. What learning systems do intelligent agents need? Complementary learning systems theory updated. \emph{Trends in Cognitive Sciences} 20(7), 2016.
+\bibitem{wakesleep} G.~E.~Hinton, P.~Dayan, B.~J.~Frey, R.~M.~Neal. The ``wake-sleep'' algorithm for unsupervised neural networks. \emph{Science} 268, 1995.
+\bibitem{dreamcoder} K.~Ellis et al. DreamCoder: Bootstrapping inductive program synthesis with wake-sleep library learning. PLDI 2021.
+\bibitem{vae} D.~P.~Kingma, M.~Welling. Auto-encoding variational Bayes. ICLR 2014.
+\bibitem{fmnist} H.~Xiao, K.~Rasul, R.~Vollgraf. Fashion-MNIST: A novel image dataset for benchmarking machine learning algorithms. arXiv:1708.07747, 2017.
+\bibitem{sklearn} F.~Pedregosa et al. Scikit-learn: Machine learning in Python. \emph{JMLR} 12, 2011.
+\end{thebibliography}
+\end{document}

@@ -1,0 +1,7 @@
+numpy==2.5.4
+scipy==1.18.1
+scikit-learn==1.9.1
+pandas==3.0.6
+matplotlib==3.11.2
+jax==0.12.1
+jaxlib==0.12.1
