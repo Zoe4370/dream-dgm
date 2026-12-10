@@ -2,7 +2,7 @@
 
 Code, per-seed results and paper source for the preprint *Dream Gates for Darwin Gödel Machines: When Does Generative Replay Protect a Self-Modifying Agent from Regression?* (Zoe Faith Gumise, 2026).
 
-The paper PDF is in `paper/`. Two experiments:
+The paper is available at [doi.org/10.5281/zenodo.25033783](https://doi.org/10.5281/zenodo.25033783). Two experiments:
 
 **Experiment A** (class-incremental Fashion-MNIST, JAX): fine-tuning, EWC, raw replay, Gaussian-noise replay, and VAE-based deep generative replay at three generator capacities, plus joint training.
 
